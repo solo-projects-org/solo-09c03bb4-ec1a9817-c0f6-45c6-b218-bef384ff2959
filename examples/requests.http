@@ -100,3 +100,70 @@ Content-Type: application/json
 
 ### 17. 交互式 OpenAPI 文档（浏览器打开）
 GET {{baseUrl}}/docs
+
+### 18. 交班积压队列：按路段查待复核点（标准样例走完 #2/#6/#8 后的终态）
+# 排序：本轮起始 data_version 升序 -> point_id 升序；返回点位、起始版号、仍待复核照片编号。
+# 复核口径：最近一次改标必须是 correct 且结果为有裂缝/无裂缝（同值更正也算）；
+# 初审、withdraw 撤回、更正为缺报都不算。
+GET {{baseUrl}}/api/review/queue?segment={{segmentA}}
+
+### 19. 全部路段的积压队列（同样排序）
+GET {{baseUrl}}/api/review/queue
+
+### 20. 未知路段 -> 404（路段存在但已全部复核 -> 200 空 points）
+GET {{baseUrl}}/api/review/queue?segment=NO-SUCH-ROAD
+
+### 21. 积压顺序专题演示：清空后导入第一批（Q01-Q04，data_version=1 同版）
+POST {{baseUrl}}/api/admin/reset
+
+### 22. 第一批：Q01..Q04 四点全部待核
+POST {{baseUrl}}/api/import
+Content-Type: application/json; charset=utf-8
+
+< ./backlog_batch1.json
+
+### 23. 一批三种典型判定（data_version=2）
+# Q01 同值更正“有裂缝” -> 标签没变也算复核 -> Q01 出队
+# Q03 的 QB-Q03-1 改无裂缝 -> 该照片复核，Q03 仍剩 QB-Q03-2，起始版保持 v1
+# Q04 的 QB-Q04-1 改“缺报” -> 不算复核，Q04 仍在 v1
+POST {{baseUrl}}/api/labels/correct
+Content-Type: application/json; charset=utf-8
+
+{
+  "note": "队列专题：同值更正 / 复核一张 / 更正为缺报",
+  "items": [
+    {"photo_code": "QB-Q01-1", "label": "有裂缝"},
+    {"photo_code": "QB-Q03-1", "label": "无裂缝"},
+    {"photo_code": "QB-Q04-1", "label": "缺报"}
+  ]
+}
+
+### 24. 第二批导入新增 Q05（data_version=3，起始版晚于 v1 组）
+POST {{baseUrl}}/api/import
+Content-Type: application/json; charset=utf-8
+
+< ./backlog_batch2.json
+
+### 25. 撤回 Q01 的更正（data_version=4）：撤回不算复核，Q01 已全部复核过，
+# 因而以 v4 重新起算并排到队尾；最终顺序 Q02(v1) < Q03(v1) < Q04(v1) < Q05(v3) < Q01(v4)
+POST {{baseUrl}}/api/labels/withdraw
+Content-Type: application/json
+
+{
+  "photo_codes": ["QB-Q01-1"],
+  "note": "撤回 Q01，触发新一轮起算"
+}
+
+### 26. 查看专题路段最终积压顺序（最久等待优先）
+GET {{baseUrl}}/api/review/queue?segment=G999-K001-K010
+
+### 27. 失败批次示范：含不存在照片 -> 400 整批回滚，名单与版本不动
+POST {{baseUrl}}/api/labels/correct
+Content-Type: application/json
+
+{
+  "items": [
+    {"photo_code": "QB-Q02-1", "label": "无裂缝"},
+    {"photo_code": "QB-GHOST", "label": "有裂缝"}
+  ]
+}

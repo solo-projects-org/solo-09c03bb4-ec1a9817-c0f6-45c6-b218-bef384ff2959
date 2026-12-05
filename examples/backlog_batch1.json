@@ -1,0 +1,14 @@
+{
+  "batch_name": "待复核积压顺序演示 · 第一批（Q01-Q04，data_version=1 起算）",
+  "description": "专用演示路段 G999-K001-K010。第一批 5 张照片 / 4 个点全部尚未复核，起始版号均为 1，同版按点位号 Q01<Q02<Q03<Q04 排。",
+  "photos": [
+    {"photo_code": "QB-Q01-1", "segment": "G999-K001-K010", "point_id": "Q01", "old_pred": "有裂缝", "new_pred": "有裂缝", "initial_label": "有裂缝"},
+
+    {"photo_code": "QB-Q02-1", "segment": "G999-K001-K010", "point_id": "Q02", "old_pred": "无裂缝", "new_pred": "无裂缝", "initial_label": "无裂缝"},
+
+    {"photo_code": "QB-Q03-1", "segment": "G999-K001-K010", "point_id": "Q03", "old_pred": "有裂缝", "new_pred": "无裂缝", "initial_label": "有裂缝"},
+    {"photo_code": "QB-Q03-2", "segment": "G999-K001-K010", "point_id": "Q03", "old_pred": "无裂缝", "new_pred": "无裂缝", "initial_label": "无裂缝"},
+
+    {"photo_code": "QB-Q04-1", "segment": "G999-K001-K010", "point_id": "Q04", "old_pred": "无裂缝", "new_pred": "无裂缝", "initial_label": "无裂缝"}
+  ]
+}

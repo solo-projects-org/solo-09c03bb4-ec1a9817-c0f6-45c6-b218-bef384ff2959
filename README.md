@@ -75,6 +75,51 @@
 > 恢复为导入时的初审标签（审计表保留 `correct/withdraw` 历史）。
 > 若要把某张照片直接置为“缺报”，用 `POST /api/labels/correct` 传 `"label":"缺报"`。
 
+### 1.5 交班待复核队列（积压最久优先）
+
+养护员交班时先处理**本轮等待最久**的待复核巡检点，新增
+`GET /api/review/queue?segment=...`，返回每个仍有待核照片的点：
+点位 `point_id`、**本轮起始版号** `round_start_version`、
+**仍待复核的照片编号** `pending_photo_codes`。
+
+**一张照片何时算“已复核”**（按 `label_edits` 中该照片 `id` 最大的最近一条改标记录判定）：
+
+- 最近一次改标动作必须是 `correct`（更正）；
+- 且该次更正后的标签 `label_after` 是 `crack`（有裂缝）或 `no_crack`（无裂缝）。
+
+因此：
+
+- **标签没变的更正也算**（例如初审就是“有裂缝”，复检又提交一次“有裂缝”，
+  仍留下 correct 记录且结果确定 → 复核完成）；
+- **初审不算**：导入只写 `photos`，不产生改标记录；
+- **撤回不算**：`withdraw` 后最近一条是撤回记录，照片重新待核；
+- **更正为“缺报”不算**：更正结果必须落到有/无裂缝。
+
+**轮次（round）与起始版号的粘性**：
+
+- 一个点只要**还有任意一张照片待核**，就一直沿用本轮的 `round_start_version`
+  （本轮开始等待时已提交的全局 `data_version`）；期间待核照片集合变化
+  （某张被复核掉、向同一点导入新照片、或某张被撤回重新待核）都**不改变起始版号**，
+  该点不会因为待核照片换了而排到队尾；
+- 该点**全部照片都复核**后，名单行删除；此后再出现待核照片
+  （撤回、更正为缺报、或向该点导入新照片）才以**当时的 `data_version` 重新起算**；
+- 排序固定为 `round_start_version ASC`（越早开始等待越靠前），
+  同版本按 `point_id ASC`（文本点位号；演示数据用零填充编号保证字典序即数字序）。
+
+**事务与旧库**：
+
+- 名单是两张物化表 `review_queue`（点级轮次/起始版号/待核数）与
+  `review_queue_photos`（待核照片编号），在导入/更正/撤回的**同一个写事务**内
+  按整批提交后的状态重建涉及点；整批校验失败或事务回滚时名单与 `data_version` 都不动。
+- 服务启动（lifespan）时对旧库做**一次性回填**：按已有 `label_edits` 判定，
+  仍待核的点以**功能启用时的 `data_version`** 起算，并写
+  `app_meta.review_queue_backfilled=1`；标记与名单都持久化在 SQLite，
+  **重启不重置、不重新起算**。
+- 队列查询在单个只读事务里只读本功能名单表 + `app_meta`
+  （另读 `point_summary` 仅用于区分“路段不存在 → 404”与“路段存在但已全部复核 → 空名单”），
+  **不扫 `photos` 明细与 `label_edits` 流水**（响应 `read_tables` 可核对）。
+- `POST /api/admin/reset` 清库时一并清空两张名单表。
+
 ---
 
 ## 2. 用 Docker Compose 启动（推荐）
@@ -102,6 +147,16 @@ docker compose run --rm demo-seed
 # 方式 D：浏览器打开交互式文档
 #   http://localhost:8000/docs
 # 或用 VS Code / JetBrains 打开 examples/requests.http 逐段发送
+
+# 方式 E：待复核积压顺序专题（专用数据 + 跨版本排序，纯 curl 序列）
+bash examples/review_queue_demo.sh http://localhost:8000
+# 跑完最后一次队列查询可见：Q02(v1) < Q03(v1) < Q04(v1) < Q05(v3) < Q01(v4)
+
+# 方式 F：零依赖 Python 队列演示客户端（24 条断言，覆盖复核口径/粘性/重起算/失败不动名单）
+python3 examples/queue_demo.py --base-url http://localhost:8000
+
+# 方式 G：在 Compose 里跑一次性 queue-seed 容器（自动等 api 健康；会先 reset）
+docker compose run --rm queue-seed
 ```
 
 停止与清理：
@@ -144,7 +199,8 @@ python3 examples/demo.py
 | GET | `/api/labels/edits?photo_code=&limit=` | 改标审计历史 |
 | GET | `/api/review/statistics?segment=...` | **核心复盘统计**；省略 `segment` 返回全部路段+分段明细 |
 | GET | `/api/review/points?segment=...&eligible_only=false` | 点位级归并/纳入/交叉误判明细 |
-| POST | `/api/admin/reset` | 清空数据（仅演示/自测重复跑用） |
+| GET | `/api/review/queue?segment=...` | **交班待复核队列**：按本轮起始版号从早到晚、同版按点位号返回点位/起始版号/待核照片编号；省略 `segment` 返回全部路段 |
+| POST | `/api/admin/reset` | 清空数据（含待复核名单；仅演示/自测重复跑用） |
 
 ### 4.1 导入
 
@@ -205,6 +261,44 @@ curl --get 'http://localhost:8000/api/review/statistics' \
 `decomposition.order_model_first`、`decomposition.order_label_first`、
 `decomposition.attribution`。
 
+### 4.5 查询交班待复核队列
+
+```bash
+curl --get 'http://localhost:8000/api/review/queue' \
+  --data-urlencode 'segment=G999-K001-K010' | python3 -m json.tool --no-ensure-ascii
+```
+
+响应（顺序即交班处理优先级）：
+
+```json
+{
+  "segment": "G999-K001-K010",
+  "data_version": 4,
+  "computed_from": "review_queue",
+  "read_tables": ["review_queue", "review_queue_photos", "point_summary", "app_meta"],
+  "sort": [
+    {"field": "round_start_version", "direction": "asc"},
+    {"field": "point_id", "direction": "asc"}
+  ],
+  "total_points": 5,
+  "total_pending_photos": 5,
+  "points": [
+    {"segment": "G999-K001-K010", "point_id": "Q02",
+     "round_start_version": 1, "pending_photo_count": 1,
+     "pending_photo_codes": ["QB-Q02-1"], "updated_at": "2026-12-05 01:00:00"},
+    {"segment": "G999-K001-K010", "point_id": "Q01",
+     "round_start_version": 4, "pending_photo_count": 1,
+     "pending_photo_codes": ["QB-Q01-1"], "updated_at": "2026-12-05 01:02:00"}
+  ]
+}
+```
+
+专题试跑数据见 `examples/backlog_batch1.json` / `backlog_batch2.json`，
+完整请求序列见 `examples/review_queue_demo.sh` 与 `examples/requests.http`
+第 21–27 段；带断言的等价客户端是 `examples/queue_demo.py`（24 条断言）。
+错误约定与其它查询一致：路段在 `point_summary` 中不存在 → `404`；
+路段存在但所有点都已复核 → `200` 且 `points: []`。
+
 失败约定：编号不存在/取值非法/批次内重复 → `400`（`details` 给出问题编号或逐条错误）；
 照片编号已存在 → `409`；路段无数据 → `404`；请求体形状错误 → FastAPI `422`。
 所有写失败都不改变已提交数据。
@@ -247,23 +341,29 @@ P010（A6）更正为无裂缝、P008（A5）临时更正为有裂缝后又撤�
 ```
 /workspace
 ├── app/
-│   ├── main.py        # FastAPI 路由、异常处理、CORS、lifespan 建表
-│   ├── config.py      # DB_PATH 等配置（环境变量）
-│   ├── db.py          # SQLite 连接、 schema、依赖
-│   ├── labels.py      # 三值枚举、中英文归一化、按点归并规则
-│   ├── analytics.py   # 纳入集合、2×2 误判矩阵、两种顺序分解（纯函数）
-│   ├── services.py    # 导入/更正/撤回事务、点快照增量维护、只读查询
-│   └── schemas.py      # Pydantic 请求模型
+│   ├── main.py          # FastAPI 路由、异常处理、CORS、lifespan 建表+旧库名单回填
+│   ├── config.py        # DB_PATH 等配置（环境变量）
+│   ├── db.py            # SQLite 连接、 schema（含 review_queue 两张名单表）、依赖
+│   ├── labels.py        # 三值枚举、中英文归一化、按点归并规则
+│   ├── analytics.py     # 纳入集合、2×2 误判矩阵、两种顺序分解（纯函数）
+│   ├── review_queue.py  # 待复核判定、轮次起始版号状态机、旧库回填、名单快照读取
+│   ├── services.py      # 导入/更正/撤回事务、点快照与名单增量维护、只读查询
+│   └── schemas.py       # Pydantic 请求模型
 ├── examples/
-│   ├── sample_photos.json  # 可导入样例批次（21 照片/12 点/2 路段）
-│   ├── demo.py             # 零依赖试跑+41 条断言（主机或 demo-seed 容器）
-│   ├── curl_demo.sh        # 可试跑 curl 序列（含失败示范）
-│   └── requests.http      # REST Client 逐请求文件
+│   ├── sample_photos.json      # 可导入样例批次（21 照片/12 点/2 路段）
+│   ├── backlog_batch1.json     # 积压顺序专题第一批（Q01-Q04，v1 同版）
+│   ├── backlog_batch2.json     # 积压顺序专题第二批（Q05，v3 起算）
+│   ├── demo.py                 # 零依赖试跑+41 条断言（主机或 demo-seed 容器）
+│   ├── queue_demo.py           # 积压队列专题试跑+24 条断言（主机或 queue-seed 容器）
+│   ├── curl_demo.sh            # 可试跑 curl 序列（含失败示范与队列查询）
+│   ├── review_queue_demo.sh    # 积压顺序专题 curl 序列（分阶段打印排序）
+│   └── requests.http          # REST Client 逐请求文件（含队列专题 21-27 段）
 ├── tests/
 │   ├── unit_check.py      # 归并/归一化/分解口径单元测试（11 项）
-│   └── e2e_check.py        # 拉起真实 uvicorn+SQLite 的端到端校验（31 项）
+│   ├── queue_check.py      # 队列判定/轮次粘性/原子性/旧库回填重启（16 项）
+│   └── e2e_check.py        # 拉起真实 uvicorn+SQLite 的端到端校验（41 项 + 两个 demo 断言）
 ├── Dockerfile
-├── docker-compose.yml
+├── docker-compose.yml     # api + demo-seed + queue-seed（后两者 profile=demo）
 ├── requirements.txt
 ├── .dockerignore
 └── README.md
@@ -271,40 +371,66 @@ P010（A6）更正为无裂缝、P008（A5）临时更正为有裂缝后又撤�
 
 ---
 
-## 7. 自测记录（交付前实际执行）
+## 7. 自测记录（本次交付前实际执行）
 
-在交付沙箱（Debian 12 / Python 3.11，无系统 pip，已用独立引导的 pip 把
+在交付沙箱（Debian 12 / Python 3.11.2，系统无 pip/ensurepip、无 Docker、无 root；
+已从 PyPI 官方引导 pip wheel 并按 `requirements.txt` 把
 `fastapi==0.115.6 / uvicorn[standard]==0.34.0 / pydantic==2.14.4`
-装入临时目录用于测试）中实际执行：
+装入 `/tmp/pydeps` 供真实服务测试）中实际执行：
 
-1. `python3 -m py_compile app/*.py examples/demo.py tests/*.py` —— 通过。
-2. `python3 tests/unit_check.py` —— **11/11 通过**：
-   归并规则全部分支、中英文归一化与非法值、样例 A 段完整矩阵与两种顺序差值、
-   中间状态、未知点排除、200 组随机数据的恒等关系与朴素计数比对。
-3. `python3 tests/e2e_check.py` —— 脚本自动在临时端口拉起真实
-   `uvicorn app.main:app` + 临时 SQLite，先跑 `examples/demo.py`
-   （**41/41 断言通过**），再做 **31 项**原子性/校验/增量/OpenAPI 校验，全部通过：
-   - 不存在编号/非法标签/批内重复/撤回含幽灵编号 → 400 且 `data_version` 不推进、
-     统计仍为最终口径、不留审计记录；
-   - 重复导入 → 409 且照片数仍为 21；空批次 → 422；未知路段 → 404；
-   - 单点更正响应只含 A3；未涉及点 A1 的 `rev` 不变、A3 的 `rev+1`；
-   - `/openapi.json` 含全部核心路径，`/docs` 可访问；全路段汇总为 12 点/纳入 9。
-4. 另起常驻 uvicorn（端口 8000）执行 `bash examples/curl_demo.sh` ——
-   **退出码 0**，十段请求输出与预期数字一致，失败示范正确返回
-   `400 {"missing_photo_codes":["P-NOPE"]}`；
-   并用系统 Python（无第三方包路径）运行 `examples/demo.py` —— **41/41 通过**。
-5. 用锁定的 `requirements.txt` 独立 `pip install --target` 解析成功并可导入；
-   `docker-compose.yml` 经 PyYAML 解析，服务/端口/卷/健康检查结构正确。
+1. `python3 -m py_compile app/*.py examples/*.py tests/*.py` —— 全部通过；
+   `bash -n examples/curl_demo.sh examples/review_queue_demo.sh` —— 通过；
+   三个示例 JSON 均经 `json.load` 解析通过；`docker-compose.yml` 经 PyYAML 解析，
+   含 `api / demo-seed / queue-seed` 三个服务与 `review-data` 卷，结构正确。
+2. `python3 tests/unit_check.py` —— **11/11 通过**（既有口径无回归）。
+3. `python3 tests/queue_check.py`（新增，纯标准库直连真实 SQLite 事务）——
+   **16/16 通过**，覆盖：
+   - 全新导入四点全部待核、起始版号=导入后 `data_version=1`、排序与照片编号；
+   - 同值更正算复核（`changed_count=0` 仍出队）；更正为缺报不算、再改确定值才出队；
+   - 撤回使最近改标变 `withdraw`，点在全部复核后以**新版本**重新起算；
+   - 待核照片被复核掉/向同点导入新照片，起始版号保持粘性；
+   - 跨版本排序 `v1 组按点位号 → v3 重开点 → v4 新点`；
+   - 含幽灵编号/非法标签的失败批次 → 400、版本不推进、名单与流水不变；
+   - `reset` 清空两张名单表；写响应携带 `review_queue` 状态；
+   - **旧库回填**：构造删除名单表与标记、保留样例改标流水的旧库
+     （`data_version=4`），回填后待核点全部以启用版本 4 起算、已全复核点不入名单；
+     关闭连接重开（模拟重启）后标记生效、起始版号不重置，重启后新写入仍保持老起点。
+4. `python3 tests/e2e_check.py` —— 脚本自动在临时端口拉起真实
+   `uvicorn app.main:app` + 临时 SQLite，结果 **退出码 0**：
+   - `examples/demo.py` 标准流程 **41/41 断言通过**（既有统计/原子性/增量口径无回归）；
+   - 对抗校验 **41 项全部通过**（原 31 项 + 新增 10 项队列 HTTP 校验）：
+     demo 终态 A 段队列恰为 `A1,A2,A4,A5,A6,A7,A8,A9` 八点、全部 `round_start_version=1`、
+     待核照片编号逐点正确（A3 因 P005 已复核出队，A 段共 14 张待核）；
+     B 段 `B1/B2/B3` 正确（含缺报初审 Q004 仍待核）；全路段 11 点、排序确定；
+     响应 `read_tables` 不含 `photos/label_edits`；未知路段 404；
+     `/openapi.json` 含 `/api/review/queue`；
+   - 末尾自动运行 `examples/queue_demo.py` —— **24/24 断言通过**。
+5. 另起三个常驻 uvicorn 做人工 HTTP 核对（均已停止）：
+   - 端口 8011 + 临时库：`python3 examples/queue_demo.py` → **24/24**；
+     `bash examples/review_queue_demo.sh` → **退出码 0**，各阶段排序与最终
+     `Q02(v1) < Q03(v1) < Q04(v1) < Q05(v3) < Q01(v4)` 完全一致，
+     失败批次 `HTTP_STATUS=400` 后名单/版本不变，未知路段 `404`；
+   - 端口 8013 + 临时库：改后的 `bash examples/curl_demo.sh` → **退出码 0**，
+     新增第 11 段队列查询返回 A 段 8 点 / 14 张待核、`data_version=3`；
+   - 端口 8012 + **模拟旧库**（样例数据 + 4 更正 + 1 撤回，`data_version=3`，
+     已删除名单表与回填标记）：服务 lifespan 自动建表并回填，HTTP 查到 11 个待核点
+     **全部以启用版本 3 起算**，`app_meta` 标记 `review_queue_backfilled=1`；
+     重启进程后起点仍为 3；重启后再做一笔更正（P001→无裂缝，版本 4），
+     A1 因 P002 仍待核而**保持 `round_start_version=3`**、待核列表收缩为 `[P002]`。
 
 ### 未完成 / 环境限制（如实说明）
 
-- **本沙箱没有 Docker 引擎与 docker CLI（无 `/var/run/docker.sock`、无 root），
-  因此 `Dockerfile` 镜像构建与 `docker compose up` 未在本机实际执行**；
-  Compose 文件已做 YAML 与结构校验，依赖版本已按同一套锁定版本在 Python 3.11
-  实际安装并跑通（镜像基于 `python:3.12-slim`，所用依赖均有 cp312 wheel）。
-  在有 Docker 的环境按第 2 节即可启动；若构建环境无外网，需先准备 PyPI 镜像/离线 wheel。
+- **本沙箱没有 Docker 引擎与 docker CLI（无 `docker`/`podman`、无 `/var/run/docker.sock`、
+  无 root），因此 `Dockerfile` 镜像构建与 `docker compose up` / `queue-seed` 容器
+  未在本机实际执行**；Compose 文件已做 YAML 与结构校验，新示例文件会被
+  `COPY app ./app`、`COPY examples ./examples` 一并打进镜像，依赖版本按同一套锁定
+  版本在 Python 3.11 实际安装并跑通（镜像基于 `python:3.12-slim`，所用依赖均有
+  cp312 wheel）。在有 Docker 的环境按第 2 节启动后，可执行
+  `docker compose run --rm queue-seed` 复现队列断言。
 - 接口为无鉴权的本地复盘工具，未做认证/多用户/权限；`/api/admin/reset` 仅供演示。
 - 导入只提供 JSON 批量接口（样例即 JSON）；未实现 CSV/Excel 直接上传。
-- 未做高并发压测；SQLite + 单 uvicorn 进程面向单人/小团队复盘场景，
-  写事务用 `BEGIN IMMEDIATE` + `busy_timeout` 保证批次原子性。
-- 未创建 git commit（按约定仅在用户要求时提交）；所有交付文件目前在工作区未提交状态。
+- 未做高并发压测；SQLite + 单 uvicorn 进程面向单人/小团队交班复盘场景，
+  写事务用 `BEGIN IMMEDIATE` + `busy_timeout` 保证批次原子性；
+  队列名单为写事务内维护的物化状态，查询只读名单表。
+- 未创建 git commit（按约定仅在用户要求时提交）；所有交付文件目前在工作区未提交状态
+  （仓库索引中基线文件仍显示为暂存删除、新文件为未跟踪，属本环境归档快照的既有状态）。

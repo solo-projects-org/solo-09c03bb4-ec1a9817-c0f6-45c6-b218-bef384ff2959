@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import uuid
+from datetime import datetime, timezone
 from typing import Any, Sequence
 
+from . import review_queue
 from .analytics import build_point_details, build_statistics, summarize_segments
 from .labels import LABEL_ZH, LabelValueError, merge_point, normalize_label, zh
 
@@ -15,6 +17,10 @@ class ServiceError(Exception):
         self.status_code = status_code
         self.message = message
         self.details = details
+
+
+def datetime_now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
 # ---------------------------------------------------------------------------
@@ -220,6 +226,11 @@ def import_photos(conn, payload: dict[str, Any]) -> dict[str, Any]:
             for segment, point_id in affected_points
         ]
         version = _bump_version(conn)
+        # 名单与导入在同一事务：新照片全部待核；已存在且仍有待核照片的点
+        # 沿用原起始版号，全复核后重新流入的点按本版本重新起算。
+        queue_states = review_queue.reconcile_points(
+            conn, affected_points, version
+        )
         conn.execute("COMMIT")
     except ServiceError:
         conn.execute("ROLLBACK")
@@ -238,6 +249,10 @@ def import_photos(conn, payload: dict[str, Any]) -> dict[str, Any]:
             {"segment": s, "point_id": pid} for s, pid in affected_points
         ],
         "point_summary": recomputed,
+        "review_queue": {
+            "data_version": version,
+            "points": queue_states,
+        },
         "data_version": version,
     }
 
@@ -341,6 +356,11 @@ def _apply_label_batch(conn, *, action: str, entries: Sequence[tuple[str, str | 
             for segment, point_id in sorted(affected)
         ]
         version = _bump_version(conn)
+        # 名单维护与改标/撤回同一事务：按整批提交后的最新改标记录判定，
+        # 失败回滚时名单与 data_version 都保持照旧。
+        queue_states = review_queue.reconcile_points(
+            conn, list(affected.keys()), version
+        )
         conn.execute("COMMIT")
     except ServiceError:
         conn.execute("ROLLBACK")
@@ -360,6 +380,10 @@ def _apply_label_batch(conn, *, action: str, entries: Sequence[tuple[str, str | 
         "changes": changes,
         "recomputed_points": recomputed,
         "affected_point_count": len(recomputed),
+        "review_queue": {
+            "data_version": version,
+            "points": queue_states,
+        },
         "data_version": version,
     }
 
@@ -459,6 +483,42 @@ def list_segments(conn) -> dict[str, Any]:
         [dict(r) for r in rows])}
 
 
+def get_review_queue(conn, segment: str | None = None) -> dict[str, Any]:
+    """交班积压名单：按起始版号从早到晚、同版按点位号排序。
+
+    只读名单物化表（+app_meta/point_summary），不扫 photos 与改标流水；
+    一次只读事务保证看到同一份已提交数据。
+    """
+    version, segment_exists, items = review_queue.read_queue_snapshot(
+        conn, segment
+    )
+    if segment and not segment_exists:
+        raise ServiceError(404, f"路段 {segment!r} 没有已提交的点位数据")
+    return {
+        "segment": segment,
+        "data_version": version,
+        "generated_at": datetime_now_iso(),
+        "computed_from": "review_queue",
+        "read_tables": ["review_queue", "review_queue_photos",
+                        "point_summary", "app_meta"],
+        "review_rule": (
+            "照片最近一次改标须为 correct 且更正后标签为有裂缝/无裂缝，"
+            "才算复核（标签没变的更正也算；初审、withdraw 撤回、更正为缺报不算）"
+        ),
+        "round_rule": (
+            "点内仍有照片待核则沿用本轮起始 data_version；全部复核后再次出现"
+            "待核才按当时版本重新起算；同版本按 point_id 升序"
+        ),
+        "sort": [
+            {"field": "round_start_version", "direction": "asc"},
+            {"field": "point_id", "direction": "asc"},
+        ],
+        "total_points": len(items),
+        "total_pending_photos": sum(int(p["pending_photo_count"]) for p in items),
+        "points": items,
+    }
+
+
 def get_meta(conn) -> dict[str, Any]:
     conn.execute("BEGIN")
     try:
@@ -534,7 +594,10 @@ def list_edits(conn, photo_code: str | None, limit: int) -> dict[str, Any]:
 def reset_all(conn) -> dict[str, Any]:
     conn.execute("BEGIN IMMEDIATE")
     try:
-        for table in ("label_edits", "label_edit_batches",
+        # 演示清库一并清空交班名单（派生表）；一次性旧库回填标记保留，
+        # 因为清库后没有任何照片，后续导入会由写事务直接维护名单。
+        for table in ("review_queue_photos", "review_queue",
+                      "label_edits", "label_edit_batches",
                       "point_summary", "photos", "batches"):
             conn.execute(f"DELETE FROM {table}")
         conn.execute(
@@ -544,4 +607,4 @@ def reset_all(conn) -> dict[str, Any]:
     except Exception:
         conn.execute("ROLLBACK")
         raise
-    return {"reset": True, "data_version": 0}
+    return {"reset": True, "data_version": 0, "review_queue_cleared": True}

@@ -14,7 +14,7 @@ from fastapi import Depends, FastAPI, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from . import services
+from . import review_queue, services
 from .config import API_TITLE, API_VERSION
 from .db import connect, get_db, init_db
 from .schemas import CorrectRequest, ImportRequest, WithdrawRequest
@@ -25,6 +25,9 @@ async def lifespan(app: FastAPI):
     conn = connect()
     try:
         init_db(conn)
+        # 旧库升级：按已有改标记录一次性回填待复核名单，待核点以当前版本起算；
+        # 标记持久化，重启不重置、不重新起算。
+        review_queue.ensure_legacy_backfill(conn)
     finally:
         conn.close()
     yield
@@ -77,6 +80,7 @@ def root():
             "GET  /api/labels/edits",
             "GET  /api/review/statistics?segment=...",
             "GET  /api/review/points?segment=...",
+            "GET  /api/review/queue?segment=...",
             "POST /api/admin/reset",
         ],
     }
@@ -168,6 +172,25 @@ def points(
 ):
     """点位级归并明细与四个交叉是否误判，供质检员下钻核对。"""
     return services.get_points(conn, segment, eligible_only=eligible_only)
+
+
+@app.get("/api/review/queue", tags=["review"])
+def review_queue_list(
+    segment: str | None = Query(
+        default=None,
+        description="路段编号（按路段查待复核点）；省略则返回全部路段，"
+                    "仍按本轮起始版号从早到晚、同版按点位号排",
+    ),
+    conn=Depends(get_db),
+):
+    """交班积压队列：仍有待复核照片的点。
+
+    排序：``round_start_version`` 升序（本轮开始等待的数据版本，越早越优先），
+    同版本按 ``point_id`` 升序。每项返回点位、起始版号与仍待复核的照片编号。
+    照片复核口径：最近一次改标是更正且更正后标签为有裂缝/无裂缝
+    （同值更正也算；初审、撤回、更正为缺报不算）。
+    """
+    return services.get_review_queue(conn, segment)
 
 
 @app.post("/api/admin/reset", tags=["admin"])

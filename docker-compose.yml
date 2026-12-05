@@ -1,7 +1,7 @@
 services:
   api:
     build: .
-    image: crack-review-api:1.0.0
+    image: crack-review-api:1.1.0
     container_name: crack-review-api
     ports:
       - "8000:8000"
@@ -29,7 +29,7 @@ services:
   #   docker compose --profile demo up --build
   demo-seed:
     build: .
-    image: crack-review-api:1.0.0
+    image: crack-review-api:1.1.0
     profiles: ["demo"]
     container_name: crack-review-demo
     depends_on:
@@ -38,6 +38,21 @@ services:
     environment:
       API_BASE_URL: http://api:8000
     command: ["python", "examples/demo.py", "--base-url", "http://api:8000"]
+
+  # 一次性试跑容器：构造跨起始版号的积压场景，断言 /api/review/queue 排序口径。
+  # 用： docker compose run --rm queue-seed
+  # （它会先 reset，故与 demo-seed 不要同时针对同一卷数据运行）
+  queue-seed:
+    build: .
+    image: crack-review-api:1.1.0
+    profiles: ["demo"]
+    container_name: crack-review-queue-demo
+    depends_on:
+      api:
+        condition: service_healthy
+    environment:
+      API_BASE_URL: http://api:8000
+    command: ["python", "examples/queue_demo.py", "--base-url", "http://api:8000"]
 
 volumes:
   review-data:

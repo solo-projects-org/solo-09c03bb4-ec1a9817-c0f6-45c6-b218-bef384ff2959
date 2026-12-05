@@ -79,6 +79,31 @@ CREATE TABLE IF NOT EXISTS point_summary (
 );
 
 CREATE INDEX IF NOT EXISTS idx_point_summary_segment ON point_summary(segment);
+
+-- 交班待复核名单（物化状态）：
+-- 由导入 / 成批更正 / 撤回在“同一个写事务”内同步维护，失败回滚则名单不动。
+-- review_queue 每个当前仍有照片待核的点一行，round_start_version 是
+-- 本轮连续待核开始等待时的 data_version（粘性：点内只要还有待核照片就沿用；
+-- 全部复核后再次出现待核才按当时版本重新起算）。
+CREATE TABLE IF NOT EXISTS review_queue (
+    segment             TEXT NOT NULL,
+    point_id            TEXT NOT NULL,
+    round_start_version INTEGER NOT NULL,
+    pending_count       INTEGER NOT NULL DEFAULT 0,
+    updated_at          TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (segment, point_id)
+);
+
+-- 仍待复核的照片编号（名单的照片级明细，查询直接读这张表，不扫 photos/流水）
+CREATE TABLE IF NOT EXISTS review_queue_photos (
+    segment    TEXT NOT NULL,
+    point_id   TEXT NOT NULL,
+    photo_code TEXT NOT NULL,
+    PRIMARY KEY (segment, point_id, photo_code)
+) WITHOUT ROWID;
+
+CREATE INDEX IF NOT EXISTS idx_review_queue_order
+    ON review_queue(round_start_version, point_id, segment);
 """
 
 

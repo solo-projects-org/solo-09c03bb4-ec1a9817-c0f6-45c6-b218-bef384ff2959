@@ -118,6 +118,66 @@ def run_demo(base_url: str) -> int:
     return proc.returncode
 
 
+def run_queue_demo(base_url: str) -> int:
+    print("\n--- 运行 examples/queue_demo.py（积压顺序场景 + 24 条断言）---")
+    proc = subprocess.run(
+        [sys.executable, str(ROOT / "examples" / "queue_demo.py"),
+         "--base-url", base_url],
+        cwd=str(ROOT), env=os.environ.copy(),
+    )
+    return proc.returncode
+
+
+def queue_checks(http: Http) -> None:
+    """标准 demo 终态（reset0+import v1+correct v2+withdraw v3）下的名单核对。"""
+    print("\n--- 待复核队列 /api/review/queue（样例数据终态）---")
+    status, q = http.call(
+        "GET", f"/api/review/queue?segment={urllib.parse.quote(SEG_A)}")
+    check("queue 200", status == 200, f"status={status} body={q}")
+    check("queue 与统计同一 data_version=3", q.get("data_version") == 3,
+          str(q.get("data_version")))
+    check("queue 读表不含 photos/label_edits",
+          not (set(q.get("read_tables", [])) & {"photos", "label_edits"}),
+          str(q.get("read_tables")))
+    got = [(p["point_id"], p["round_start_version"], p["pending_photo_codes"])
+           for p in q.get("points", [])]
+    expected = [
+        ("A1", 1, ["P001", "P002"]),
+        ("A2", 1, ["P003", "P004"]),
+        ("A4", 1, ["P007"]),
+        ("A5", 1, ["P008", "P009"]),
+        ("A6", 1, ["P011", "P012"]),
+        ("A7", 1, ["P013", "P014"]),
+        ("A8", 1, ["P015"]),
+        ("A9", 1, ["P016", "P017"]),
+    ]
+    check("A 段队列 8 点、全部起始版 v1、照片编号正确且按点位号排序",
+          got == expected, f"\n  got={got}\n  expected={expected}")
+    check("A3 已全部复核（P005 更正为无裂缝）出队",
+          all(p["point_id"] != "A3" for p in q["points"]), str(got))
+    check("A 段待核照片总数 14", q.get("total_pending_photos") == 14,
+          str(q.get("total_pending_photos")))
+
+    status, qb = http.call(
+        "GET", "/api/review/queue?segment=G205-K03-K09")
+    got_b = [(p["point_id"], p["round_start_version"], p["pending_photo_codes"])
+             for p in qb.get("points", [])]
+    check("B 段队列 B1/B2/B3 全部 v1（含缺报初审 Q004 仍待核）",
+          got_b == [("B1", 1, ["Q001", "Q002"]),
+                    ("B2", 1, ["Q003"]),
+                    ("B3", 1, ["Q004"])], str(got_b))
+
+    status, qall = http.call("GET", "/api/review/queue")
+    check("全路段队列 11 个待核点（A 8 + B 3）",
+          qall.get("total_points") == 11, str(qall.get("total_points")))
+    versions = [(p["round_start_version"], p["point_id"]) for p in qall["points"]]
+    check("全路段排序先版本后点位（同版跨段按 segment 兜底确定性）",
+          versions == sorted(versions), str(versions))
+
+    status, body = http.call("GET", "/api/review/queue?segment=NO-SUCH-ROAD")
+    check("queue 未知路段 -> 404", status == 404, f"status={status}")
+
+
 def adversarial(http: Http) -> None:
     print("\n--- 失败原子性 / 校验 / 增量维护 ---")
 
@@ -129,6 +189,9 @@ def adversarial(http: Http) -> None:
     check("样例 21 张照片", meta["photo_count"] == 21, str(meta["photo_count"]))
     check("样例 12 个点", meta["point_count"] == 12, str(meta["point_count"]))
     check("样例 2 个路段", meta["segment_count"] == 2, str(meta["segment_count"]))
+
+    # 0.5) 待复核队列口径与排序（demo 终态，data_version=3）
+    queue_checks(http)
 
     # 1) 更正批次含不存在编号 -> 400，版本不变，统计不变
     status, body = http.call("POST", "/api/labels/correct", {
@@ -219,7 +282,8 @@ def adversarial(http: Http) -> None:
     status, spec = http.call("GET", "/openapi.json")
     paths = set(spec.get("paths", {}).keys()) if status == 200 else set()
     expected = {"/api/import", "/api/labels/correct", "/api/labels/withdraw",
-                "/api/review/statistics", "/api/review/points", "/api/segments"}
+                "/api/review/statistics", "/api/review/points",
+                "/api/review/queue", "/api/segments"}
     check("OpenAPI 包含全部核心路径", expected <= paths, f"missing={expected - paths}")
     status, _ = http.call("GET", "/docs", raw=True)
     check("/docs 可访问", status == 200, str(status))
@@ -272,6 +336,9 @@ def main() -> int:
             print("\ndemo.py 断言失败，终止 E2E。")
             return 1
         adversarial(http)
+        rcq = run_queue_demo(base)
+        if rcq != 0:
+            failed.append("examples/queue_demo.py 积压顺序断言失败")
     finally:
         if proc is not None:
             proc.terminate()

@@ -77,4 +77,10 @@ curl -sS -X POST "$BASE_URL/api/labels/correct" \
   -w '\nHTTP_STATUS=%{http_code}\n'
 set -e
 
+echo; echo "==> 11. 交班积压队列：按路段 $SEG_A 查待复核点"
+echo "    （按本轮起始 data_version 从早到晚、同版按点位号；本序列终态 8 个点全部 v1，"
+echo "     A3 因 P005 已更正为无裂缝而出队；想看跨版本排序见 review_queue_demo.sh）"
+curl -fsS --get "$BASE_URL/api/review/queue" \
+  --data-urlencode "segment=$SEG_A" | pp
+
 echo; echo "完成。也可以打开交互式文档： $BASE_URL/docs"

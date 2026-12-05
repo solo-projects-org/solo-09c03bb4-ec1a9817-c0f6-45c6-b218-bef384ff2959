@@ -10,4 +10,4 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DB_PATH = os.environ.get("DB_PATH", str(PROJECT_ROOT / "data" / "review.db"))
 
 API_TITLE = "裂缝巡检复盘接口"
-API_VERSION = "1.0.0"
+API_VERSION = "1.1.0"
