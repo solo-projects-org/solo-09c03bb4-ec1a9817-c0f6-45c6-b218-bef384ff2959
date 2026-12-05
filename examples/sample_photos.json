@@ -1,0 +1,38 @@
+{
+  "batch_name": "裂缝复盘样例批次（21张照片 / 12个巡检点 / 2个路段）",
+  "description": "取值用中文演示：有裂缝 / 无裂缝 / 缺报；接口也接受 crack / no_crack / missing。",
+  "photos": [
+    {"photo_code": "P001", "segment": "G108-K12-K18", "point_id": "A1", "old_pred": "有裂缝", "new_pred": "有裂缝", "initial_label": "有裂缝"},
+    {"photo_code": "P002", "segment": "G108-K12-K18", "point_id": "A1", "old_pred": "无裂缝", "new_pred": "无裂缝", "initial_label": "无裂缝"},
+
+    {"photo_code": "P003", "segment": "G108-K12-K18", "point_id": "A2", "old_pred": "无裂缝", "new_pred": "无裂缝", "initial_label": "无裂缝"},
+    {"photo_code": "P004", "segment": "G108-K12-K18", "point_id": "A2", "old_pred": "无裂缝", "new_pred": "无裂缝", "initial_label": "无裂缝"},
+
+    {"photo_code": "P005", "segment": "G108-K12-K18", "point_id": "A3", "old_pred": "有裂缝", "new_pred": "无裂缝", "initial_label": "有裂缝"},
+
+    {"photo_code": "P006", "segment": "G108-K12-K18", "point_id": "A4", "old_pred": "有裂缝", "new_pred": "有裂缝", "initial_label": "无裂缝"},
+    {"photo_code": "P007", "segment": "G108-K12-K18", "point_id": "A4", "old_pred": "无裂缝", "new_pred": "无裂缝", "initial_label": "无裂缝"},
+
+    {"photo_code": "P008", "segment": "G108-K12-K18", "point_id": "A5", "old_pred": "无裂缝", "new_pred": "有裂缝", "initial_label": "无裂缝"},
+    {"photo_code": "P009", "segment": "G108-K12-K18", "point_id": "A5", "old_pred": "无裂缝", "new_pred": "无裂缝", "initial_label": "无裂缝"},
+
+    {"photo_code": "P010", "segment": "G108-K12-K18", "point_id": "A6", "old_pred": "无裂缝", "new_pred": "无裂缝", "initial_label": "有裂缝"},
+    {"photo_code": "P011", "segment": "G108-K12-K18", "point_id": "A6", "old_pred": "无裂缝", "new_pred": "无裂缝", "initial_label": "无裂缝"},
+    {"photo_code": "P012", "segment": "G108-K12-K18", "point_id": "A6", "old_pred": "无裂缝", "new_pred": "无裂缝", "initial_label": "无裂缝"},
+
+    {"photo_code": "P013", "segment": "G108-K12-K18", "point_id": "A7", "old_pred": "无裂缝", "new_pred": "无裂缝", "initial_label": "无裂缝"},
+    {"photo_code": "P014", "segment": "G108-K12-K18", "point_id": "A7", "old_pred": "缺报", "new_pred": "缺报", "initial_label": "缺报"},
+
+    {"photo_code": "P015", "segment": "G108-K12-K18", "point_id": "A8", "old_pred": "缺报", "new_pred": "缺报", "initial_label": "有裂缝"},
+
+    {"photo_code": "P016", "segment": "G108-K12-K18", "point_id": "A9", "old_pred": "缺报", "new_pred": "缺报", "initial_label": "缺报"},
+    {"photo_code": "P017", "segment": "G108-K12-K18", "point_id": "A9", "old_pred": "有裂缝", "new_pred": "有裂缝", "initial_label": "有裂缝"},
+
+    {"photo_code": "Q001", "segment": "G205-K03-K09", "point_id": "B1", "old_pred": "有裂缝", "new_pred": "有裂缝", "initial_label": "有裂缝"},
+    {"photo_code": "Q002", "segment": "G205-K03-K09", "point_id": "B1", "old_pred": "无裂缝", "new_pred": "无裂缝", "initial_label": "无裂缝"},
+
+    {"photo_code": "Q003", "segment": "G205-K03-K09", "point_id": "B2", "old_pred": "无裂缝", "new_pred": "有裂缝", "initial_label": "无裂缝"},
+
+    {"photo_code": "Q004", "segment": "G205-K03-K09", "point_id": "B3", "old_pred": "缺报", "new_pred": "缺报", "initial_label": "缺报"}
+  ]
+}

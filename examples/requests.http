@@ -1,0 +1,102 @@
+# 裂缝巡检复盘接口 · 可试跑 HTTP 请求
+# 适用于 VS Code REST Client 插件或 JetBrains HTTP Client。
+# 先启动服务：docker compose up --build  或  uvicorn app.main:app --port 8000
+@baseUrl = http://127.0.0.1:8000
+@segmentA = G108-K12-K18
+@segmentB = G205-K03-K09
+
+### 0. 健康检查
+GET {{baseUrl}}/health
+
+### 1. 查看已提交数据规模与 data_version
+GET {{baseUrl}}/api/meta
+
+### 2. 清空演示数据（重复试跑时用；正式数据请勿调用）
+POST {{baseUrl}}/api/admin/reset
+
+### 3. 导入样例批次（也可用 examples/sample_photos.json 作为 body 文件）
+POST {{baseUrl}}/api/import
+Content-Type: application/json; charset=utf-8
+
+< ./sample_photos.json
+
+### 4. 路段清单
+GET {{baseUrl}}/api/segments
+
+### 5. 路段 A 基线统计（改标前，现行标签=初审）
+GET {{baseUrl}}/api/review/statistics?segment={{segmentA}}
+
+### 6. 成批更正：逐照片指定标签（中文取值演示）
+POST {{baseUrl}}/api/labels/correct
+Content-Type: application/json; charset=utf-8
+
+{
+  "note": "REST Client 试跑：复检成批更正",
+  "items": [
+    {"photo_code": "P005", "label": "无裂缝"},
+    {"photo_code": "P006", "label": "有裂缝"},
+    {"photo_code": "P008", "label": "有裂缝"},
+    {"photo_code": "P010", "label": "无裂缝"}
+  ]
+}
+
+### 7. 同值成批更正的另一种请求形式（photo_codes + 统一 label，英文码）
+# 注意：这是可选的“旁支实验”，会把 A1 的 P001/P002 都改成无裂缝、改变 A1 归并，
+# 与 demo.py / curl_demo.sh 的标准数字不再一致；想看标准结果请重新执行 #2 导入。
+POST {{baseUrl}}/api/labels/correct
+Content-Type: application/json
+
+{
+  "photo_codes": ["P001", "P002"],
+  "label": "no_crack",
+  "note": "把 A1 两张照片统一改为无裂缝（注意会改变 A1 归并）"
+}
+
+### 8. 撤回 P008 的更正（现行标签恢复为初审）
+POST {{baseUrl}}/api/labels/withdraw
+Content-Type: application/json
+
+{
+  "photo_codes": ["P008"],
+  "note": "撤回 P008 更正"
+}
+
+### 9. 最终统计：两种顺序每一步差值与平均归因
+GET {{baseUrl}}/api/review/statistics?segment={{segmentA}}
+
+### 10. 另一路段统计（验证按路段过滤）
+GET {{baseUrl}}/api/review/statistics?segment={{segmentB}}
+
+### 11. 不传 segment：全部路段汇总 + segment_breakdown
+GET {{baseUrl}}/api/review/statistics
+
+### 12. 点位级归并明细（全部点）
+GET {{baseUrl}}/api/review/points?segment={{segmentA}}
+
+### 13. 只看纳入计算的点
+GET {{baseUrl}}/api/review/points?segment={{segmentA}}&eligible_only=true
+
+### 14. 改标历史（按照片）
+GET {{baseUrl}}/api/labels/edits?photo_code=P008
+
+### 15. 失败请求示范：不存在的照片号 -> 400 且整批回滚
+POST {{baseUrl}}/api/labels/correct
+Content-Type: application/json
+
+{
+  "items": [
+    {"photo_code": "P001", "label": "无裂缝"},
+    {"photo_code": "P-NOPE", "label": "有裂缝"}
+  ]
+}
+
+### 16. 失败请求示范：非法标签取值 -> 400
+POST {{baseUrl}}/api/labels/correct
+Content-Type: application/json
+
+{
+  "items": [{"photo_code": "P001", "label": "证据确凿的裂缝"}]
+}
+
+### 17. 交互式 OpenAPI 文档（浏览器打开）
+GET {{baseUrl}}/docs
